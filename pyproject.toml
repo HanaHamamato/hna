@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hna"
+version = "0.1.0"
+description = "pack files into small .hna files"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Hana Hamamato" }]
+requires-python = ">=3.9"
+keywords = ["compression", "archive", "lzma"]
+
+[project.urls]
+Homepage = "https://github.com/HanaHamamato/hna"
+
+[project.scripts]
+hna = "hna.cli:main"
+
+[tool.setuptools]
+packages = ["hna"]
