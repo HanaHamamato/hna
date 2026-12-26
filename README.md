@@ -18,6 +18,10 @@ files made with 0.1 still open.
 ```
 pip install git+https://github.com/HanaHamamato/hna
 ```
+Or
+```
+pip install hna
+```
 
 ## use
 
@@ -63,7 +67,7 @@ hna windows install
 
 now you can right click a folder to compress it, and double click a `.hna` to open it. `hna windows remove` undoes it.
 
-friends without python can get `hna-window.exe` from the releases page and drag a `.hna` file onto it.
+friends without python can get `hna-setup.exe` from the releases page and run it.
 
 ## in python
 
