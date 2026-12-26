@@ -20,6 +20,22 @@ jobs:
       - run: python -m unittest discover tests
       - run: pyinstaller --onefile --name hna app.py
       - run: pyinstaller --onefile --noconsole --name hna-window app.py
+      - name: make the setup
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+      - name: test the setup
+        shell: pwsh
+        run: |
+          $setup = Start-Process dist\hna-setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/DIR=C:\hna-test" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "setup failed" }
+          if (-not (Test-Path -LiteralPath "HKCU:\Software\Classes\Directory\shell\hna\command")) { throw "right click is missing" }
+          if (-not (Test-Path -LiteralPath "HKCU:\Software\Classes\hna.file\shell\open\command")) { throw "double click is missing" }
+          mkdir stuff
+          Set-Content stuff\a.txt "hello"
+          & C:\hna-test\hna.exe pack stuff -o test.hna
+          & C:\hna-test\hna.exe unpack test.hna -to out
+          if (-not (Test-Path out\stuff\a.txt)) { throw "unpack did not work" }
       - uses: actions/upload-artifact@v7
         with:
           name: hna-windows
@@ -28,7 +44,7 @@ jobs:
         shell: bash
         run: |
           gh release view "$TAG" || gh release create "$TAG" --generate-notes
-          gh release upload "$TAG" dist/hna.exe dist/hna-window.exe --clobber
+          gh release upload "$TAG" dist/hna-setup.exe dist/hna.exe dist/hna-window.exe --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
