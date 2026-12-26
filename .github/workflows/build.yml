@@ -1,0 +1,34 @@
+name: build exe
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install . pyinstaller
+      - run: python -m unittest discover tests
+      - run: pyinstaller --onefile --name hna app.py
+      - run: pyinstaller --onefile --noconsole --name hna-window app.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hna-windows
+          path: dist/*.exe
+      - if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          gh release view "$TAG" || gh release create "$TAG" --generate-notes
+          gh release upload "$TAG" dist/hna.exe dist/hna-window.exe --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
