@@ -1,108 +1,93 @@
 import hashlib
-import json
-import lzma
 import os
 import shutil
 import tempfile
-from itertools import accumulate
+from fnmatch import fnmatch
 from pathlib import Path
 
-from .pack import magic, tail
+from .format import read, read_block, split_name
+from .versions import pick_version
 
 
-class BadFile(Exception):
-    pass
+def numbered(name, number, folder=False):
+    stem, suffix = (name, "") if folder else os.path.splitext(name)
+    return f"{stem} ({number}){suffix}"
 
 
-def read_index(file):
-    size = os.fstat(file.fileno()).st_size
-    if size < len(magic) + tail.size or file.read(len(magic)) != magic:
-        raise BadFile("this isn't a .hna file")
+def choose(files, folders, wanted):
+    names = folders + [f["name"] for f in files]
+    matches = []
+    for want in wanted:
+        want = want.replace("\\", "/").rstrip("/")
+        found = [n for n in names if n == want or fnmatch(n, want)]
+        if not found:
+            found = [n for n in names if fnmatch(n.rsplit("/", 1)[-1], want)]
+        if not found:
+            raise ValueError(f"{want} isn't in there")
+        matches += found
 
-    file.seek(size - tail.size)
-    length, end = tail.unpack(file.read(tail.size))
-    data_length = size - len(magic) - tail.size - length
-    if end != magic or data_length < 0:
-        raise BadFile("this file is damaged or cut off")
+    picked = []
+    taken = []
+    for name in sorted(set(matches), key=lambda n: (n.count("/"), n)):
+        if not any(name.startswith(parent + "/") for parent in taken):
+            picked.append(name)
+            if name in folders:
+                taken.append(name)
 
-    file.seek(len(magic) + data_length)
-    try:
-        reader = lzma.LZMADecompressor()
-        raw = reader.decompress(file.read(length), max_length=1 << 29)
-        index = json.loads(raw)
-        sizes = index["sizes"]
-        for entry in index["files"]:
-            if any(not 0 <= n < len(sizes) for n in entry["pieces"]):
-                raise BadFile("this file is damaged")
-            if sum(sizes[n] for n in entry["pieces"]) != entry["size"]:
-                raise BadFile("this file is damaged")
-            split_name(entry["name"])
-        for folder in index["folders"]:
-            split_name(folder)
-    except (lzma.LZMAError, ValueError, KeyError, TypeError, AttributeError):
-        raise BadFile("this file is damaged") from None
+    new_files = []
+    new_folders = []
+    used = set()
+    for name in picked:
+        is_folder = name in folders
+        short = name.rsplit("/", 1)[-1]
+        number = 2
+        while short.lower() in used:
+            short = numbered(name.rsplit("/", 1)[-1], number, is_folder)
+            number += 1
+        used.add(short.lower())
 
-    return index, data_length
+        if is_folder:
+            new_folders.append(short)
+            new_folders += [short + f[len(name):] for f in folders if f.startswith(name + "/")]
+            new_files += [{**f, "name": short + f["name"][len(name):]}
+                          for f in files if f["name"].startswith(name + "/")]
+        else:
+            new_files += [{**f, "name": short} for f in files if f["name"] == name]
 
-
-def split_name(name):
-    parts = name.split("/")
-    for part in parts:
-        bad = part in ("", ".", "..") or "\0" in part
-        if os.name == "nt":
-            bad = bad or ":" in part or "\\" in part or part.endswith((".", " "))
-        if bad:
-            raise BadFile(f"unsafe file name inside: {name!r}")
-    return parts
+    return new_files, new_folders
 
 
-def expand(file, length, store, expected):
-    reader = lzma.LZMADecompressor()
-    written = 0
-    file.seek(len(magic))
-
+def expand(file, index, files, store):
+    pieces = index["pieces"]
+    needed = sorted({pieces[n][1] for f in files for n in f["pieces"]})
+    starts = {}
     with open(store, "wb") as out:
-        while not reader.eof:
-            chunk = b""
-            if reader.needs_input:
-                chunk = file.read(min(length, 1 << 16))
-                length -= len(chunk)
-                if not chunk:
-                    raise BadFile("this file is damaged or cut off")
-            try:
-                data = reader.decompress(chunk, max_length=1 << 20)
-            except lzma.LZMAError:
-                raise BadFile("this file is damaged") from None
-            written += len(data)
-            if written > expected:
-                raise BadFile("this file is damaged")
-            out.write(data)
-
-    if written != expected:
-        raise BadFile("this file is damaged")
+        for number in needed:
+            starts[number] = out.tell()
+            out.write(read_block(file, index, number))
+    return starts
 
 
-def write_files(store, out, index, progress):
-    sizes = index["sizes"]
-    starts = [0] + list(accumulate(sizes))
-    total = sum(entry["size"] for entry in index["files"])
+def write_files(store, starts, out, pieces, files, folders, progress):
+    total = sum(entry["size"] for entry in files)
     done = 0
 
-    for folder in index["folders"]:
+    for folder in folders:
         out.joinpath(*split_name(folder)).mkdir(parents=True, exist_ok=True)
 
     with open(store, "rb") as data:
-        for entry in index["files"]:
+        for entry in files:
             target = out.joinpath(*split_name(entry["name"]))
             target.parent.mkdir(parents=True, exist_ok=True)
             if target.exists():
-                raise BadFile(f"two files want the same name: {entry['name']}")
+                raise ValueError(f"two files want the same name: {entry['name']}")
 
             check = hashlib.blake2b(digest_size=20)
             with open(target, "wb") as file:
                 for number in entry["pieces"]:
-                    data.seek(starts[number])
-                    piece = data.read(sizes[number])
+                    _, block, spot, size = pieces[number]
+                    data.seek(starts[block] + spot)
+                    piece = data.read(size)
                     check.update(piece)
                     file.write(piece)
                     done += len(piece)
@@ -110,17 +95,15 @@ def write_files(store, out, index, progress):
                         progress(done, total)
 
             if check.hexdigest() != entry["check"]:
-                raise BadFile(f"{entry['name']} came out wrong, the file is damaged")
-            os.utime(target, (entry["time"], entry["time"]))
+                raise ValueError(f"{entry['name']} came out wrong, the file is damaged")
+            os.utime(target, ns=(entry["time"], entry["time"]))
 
 
 def free_name(target):
     number = 2
     new = target
     while new.exists():
-        stem = target.name if target.is_dir() else target.stem
-        suffix = "" if target.is_dir() else target.suffix
-        new = target.with_name(f"{stem} ({number}){suffix}")
+        new = target.with_name(numbered(target.name, number, target.is_dir()))
         number += 1
     return new
 
@@ -134,16 +117,22 @@ def merge(source, target):
         os.replace(source, target)
 
 
-def unpack(path, to=None, overwrite=False, progress=None):
+def unpack(path, to=None, overwrite=False, progress=None, password=None, version=None, only=None):
     path = Path(path)
     dest = Path(to) if to else path.resolve().parent
+    if isinstance(only, str):
+        only = [only]
 
     with open(path, "rb") as file:
-        index, data_length = read_index(file)
-        unique = sum(index["sizes"])
-        dest.mkdir(parents=True, exist_ok=True)
+        index = read(file, password)
+        chosen = pick_version(index, version)
+        files, folders = chosen["files"], chosen["folders"]
+        if only:
+            files, folders = choose(files, folders, only)
 
-        need = unique + sum(entry["size"] for entry in index["files"])
+        dest.mkdir(parents=True, exist_ok=True)
+        blocks = {index["pieces"][n][1] for f in files for n in f["pieces"]}
+        need = sum(index["blocks"][n][3] for n in blocks) + sum(f["size"] for f in files)
         free = shutil.disk_usage(dest).free
         if need > free:
             raise OSError(f"not enough space, needs {need >> 20} MB and you have {free >> 20} MB")
@@ -152,8 +141,8 @@ def unpack(path, to=None, overwrite=False, progress=None):
             store = Path(temp) / "data"
             out = Path(temp) / "out"
             out.mkdir()
-            expand(file, data_length, store, unique)
-            write_files(store, out, index, progress)
+            starts = expand(file, index, files, store)
+            write_files(store, starts, out, index["pieces"], files, folders, progress)
 
             results = []
             for item in sorted(out.iterdir()):
@@ -168,7 +157,7 @@ def unpack(path, to=None, overwrite=False, progress=None):
     return results
 
 
-def contents(path):
+def contents(path, password=None, version=None):
     with open(path, "rb") as file:
-        index, _ = read_index(file)
-    return [(entry["name"], entry["size"]) for entry in index["files"]]
+        chosen = pick_version(read(file, password), version)
+    return [(entry["name"], entry["size"]) for entry in chosen["files"]]

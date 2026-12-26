@@ -35,3 +35,11 @@ with tempfile.TemporaryDirectory() as temp:
     print("folder:", mb(result.original))
     print("zip:   ", mb(zipped.stat().st_size))
     print("hna:   ", mb(result.packed))
+
+    project = Path(temp) / "project.hna"
+    hna.save(project, folder)
+    for day in range(1, 10):
+        with open(folder / f"day{day}.log", "a") as file:
+            file.write("one more line\n")
+        hna.save(project, folder)
+    print("10 versions:", mb(project.stat().st_size))

@@ -1,2 +1,3 @@
-recursive-include tests *.py
+recursive-include tests *.py *.hna
 recursive-include examples *.py
+include app.py

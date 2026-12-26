@@ -4,12 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hna"
-version = "0.1.0"
+version = "0.2.0"
 description = "pack files into small .hna files"
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "Hana Hamamato" }]
 requires-python = ">=3.9"
+dependencies = ["cryptography"]
 keywords = ["compression", "archive", "lzma"]
 
 [project.urls]
